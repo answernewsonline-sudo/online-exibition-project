@@ -5,6 +5,7 @@ Run:  blender -b blender/hall-0.blend -P blender/build_hall_a.py -- blender/hall
 Conventions (see the map and level plan doc):
 - 1 Blender unit = 1 m. Every object keeps scale 1; sizes live in the mesh.
 - Hall origin = centre of the entrance, floor level. X across, +Y into the hall, Z up.
+- One hall only. Booth details live on each booth's <id>_Screen mesh (interactive screen).
 - Booth module 3 m x 3 m, walls 2.5 m. Collections named by ID: hall-a_shell, a01..a06, hall-a_nav.
 - Each booth collection's instance offset = its front-left floor corner (the booth origin).
 """
@@ -101,10 +102,15 @@ for bid, (side, y0, length) in BOOTHS.items():
     box(f"{bid}_wall_back", (min(bx), y0, 0), (max(bx), y1, BOOTH_H), c)
     box(f"{bid}_wall_side_a", (xa, y0, 0), (xb, y0 + BOOTH_T, BOOTH_H), c)
     box(f"{bid}_wall_side_b", (xa, y1 - BOOTH_T, 0), (xb, y1, BOOTH_H), c)
-    # Info counter 1 m in from the front, centred along the booth: clicking it opens the exhibitor panel.
-    cx = front_x + side * 1.0
+    # Interactive screen on the inner face of the back wall: 1.6 m x 0.9 m (16:9), bottom edge 1.1 m up.
+    # The page draws the exhibitor's content onto this mesh. Thin box, 3 cm proud of the wall.
     cy = y0 + length / 2
-    box(f"{bid}_Info", (cx - 0.25, cy - 0.6, 0.05), (cx + 0.25, cy + 0.6, 1.05), c)
+    wall_face = back_x - side * BOOTH_T          # inner face of the back wall
+    sx = (wall_face, wall_face - side * 0.03)
+    box(f"{bid}_Screen", (min(sx), cy - 0.8, 1.1), (max(sx), cy + 0.8, 2.0), c)
+    # Low counter 1 m in from the front (a prop, not clickable).
+    cx = front_x + side * 1.0
+    box(f"{bid}_counter", (cx - 0.25, cy - 0.6, 0.05), (cx + 0.25, cy + 0.6, 1.05), c)
     # Booth origin = front-left floor corner as seen from the aisle (left row: high y; right row: low y).
     c.instance_offset = (front_x, y1 if side < 0 else y0, 0)
 
