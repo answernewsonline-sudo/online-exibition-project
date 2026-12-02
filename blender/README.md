@@ -4,6 +4,7 @@
 | --- | --- |
 | `hall-0.blend` | First gray-box draft (sizes doubled: default plane is 2 m, scaled by 18 = 36 m). Kept for comparison. |
 | `hall-a.blend` | Hall A gray-box matching the map plan. Made by `build_hall_a.py` from `hall-0.blend`. |
+| `export_web.py` | Exports Hall A for the browser into `web/expo26/hall-a/` (see `web/README.md`). |
 | `build_hall_a.py` | Rebuilds `hall-a.blend`: `blender -b blender/hall-0.blend -P blender/build_hall_a.py -- blender/hall-a.blend` |
 
 Hall A conventions (one hall only; exhibitor details are shown on each booth's screen):
