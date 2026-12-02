@@ -111,8 +111,9 @@ for bid, (side, y0, length) in BOOTHS.items():
     # Low counter 1 m in from the front (a prop, not clickable).
     cx = front_x + side * 1.0
     box(f"{bid}_counter", (cx - 0.25, cy - 0.6, 0.05), (cx + 0.25, cy + 0.6, 1.05), c)
-    # Booth origin = front-left floor corner as seen from the aisle (left row: high y; right row: low y).
-    c.instance_offset = (front_x, y1 if side < 0 else y0, 0)
+    # Booth origin = front-left floor corner as seen from the aisle (left row: low y; right row: high y).
+    # Standing in the aisle facing a left-row booth (looking -X), your left hand points to -Y.
+    c.instance_offset = (front_x, y0 if side < 0 else y1, 0)
 
 # --- Nav: spawn point 1 m inside the entrance, facing into the hall (+Y)
 nav = new_collection("hall-a_nav", root)

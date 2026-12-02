@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hall A test</title>
+<style>
+/* Hall A gray-box test: walking controls from Room One, booths loaded by distance from manifest.json. */
+:root {
+  --ink: #16181b; --ink-2: #23262b; --paper: #eef0ee; --muted: #9aa1a6; --line: #3a3f45; --accent: #7fb2d9;
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { margin: 0; background: #d9dbd8; color: var(--paper); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; overscroll-behavior: none; }
+#stage { position: fixed; inset: 0; touch-action: none; cursor: grab; }
+#stage.dragging { cursor: grabbing; }
+#stage.pointing { cursor: pointer; }
+canvas { display: block; }
+.hud { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 14px); left: max(16px, env(safe-area-inset-left, 0px)); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; max-width: calc(100% - 210px); }
+.tag { background: var(--ink); border-radius: 4px; padding: 8px 12px; display: flex; gap: 10px; align-items: baseline; }
+.tag b { font-size: 14px; }
+.tag span { font-family: var(--mono); font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+button { font: 500 13px/1 system-ui, sans-serif; color: var(--paper); background: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 9px 12px; cursor: pointer; }
+button:hover { background: var(--ink-2); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.hints { position: fixed; bottom: calc(env(safe-area-inset-bottom, 0px) + 14px); left: max(16px, env(safe-area-inset-left, 0px)); display: flex; gap: 6px; flex-wrap: wrap; max-width: calc(100% - 32px); pointer-events: none; }
+.hints span { background: rgba(22,24,27,.82); font-family: var(--mono); font-size: 11px; padding: 6px 9px; border-radius: 3px; }
+.hints kbd { font-family: inherit; color: var(--accent); }
+.touch .hint-desk, .no-touch .hint-touch { display: none; }
+#map { position: fixed; top: calc(env(safe-area-inset-top, 0px) + 14px); right: max(16px, env(safe-area-inset-right, 0px)); background: var(--ink); border-radius: 6px; width: 180px; height: 210px; }
+#log { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); top: 234px; width: 180px; font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: rgba(22,24,27,.82); border-radius: 4px; padding: 6px 8px; line-height: 1.5; pointer-events: none; }
+.loading { position: fixed; inset: 0; display: grid; place-items: center; background: #d9dbd8; color: #16181b; font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; transition: opacity .5s; }
+.loading.done { opacity: 0; pointer-events: none; }
+@media (max-width: 640px) { #map { width: 120px; height: 140px; } #log { display: none; } .hud { max-width: calc(100% - 150px); } }
+</style>
+</head>
+<body>
+<div id="stage" role="application" aria-label="Hall A. Drag to look, tap the floor to walk, tap a booth screen to use it."></div>
+<div class="loading" id="loading">Loading Hall A…</div>
+<div class="hud">
+  <div class="tag"><b>Hall A</b><span id="loadedTag">0 / 6 booths</span></div>
+  <button id="tourBtn" type="button">Next booth</button>
+  <button id="resetBtn" type="button">Entrance</button>
+</div>
+<canvas id="map" aria-label="Floor plan with your position"></canvas>
+<div id="log" aria-live="polite"></div>
+<div class="hints">
+  <span class="hint-desk"><kbd>Drag</kbd> look</span>
+  <span class="hint-desk"><kbd>Click floor</kbd> walk</span>
+  <span class="hint-desk"><kbd>WASD</kbd> move</span>
+  <span class="hint-desk"><kbd>Click screen</kbd> use it</span>
+  <span class="hint-desk"><kbd>[ ]</kbd> booths</span>
+  <span class="hint-desk"><kbd>Esc</kbd> step back</span>
+  <span class="hint-touch"><kbd>Drag</kbd> look</span>
+  <span class="hint-touch"><kbd>Tap floor</kbd> walk</span>
+  <span class="hint-touch"><kbd>Tap screen</kbd> use it</span>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const HALL = "expo26/hall-a/";
+const LOAD_DIST = 9;     // m: load a booth's full model when the visitor is this close (guess, see plan)
+const MAX_FULL = 4;      // full booths kept in memory; the farthest drops back to its placeholder
+const MARGIN = 0.4;      // m kept between the visitor and walls
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const isTouch = matchMedia("(pointer: coarse)").matches;
+document.documentElement.classList.add(isTouch ? "touch" : "no-touch");
+const $ = id => document.getElementById(id);
+const logLines = [];
+function log(s) { logLines.unshift(s); logLines.length = Math.min(logLines.length, 6); $("log").textContent = logLines.join("\n"); $("log").style.whiteSpace = "pre"; }
+
+// Blender floor coordinates (x across, y into the hall) -> Three.js (x, 0, -y)
+const toThree = ([x, y], h = 0) => new THREE.Vector3(x, h, -y);
+
+/* ---------- Renderer ---------- */
+const stage = $("stage");
+const renderer = new THREE.WebGLRenderer({ antialias: !isTouch });
+renderer.setPixelRatio(Math.min(devicePixelRatio, isTouch ? 1.25 : 2));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+stage.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xd9dbd8);
+const camera = new THREE.PerspectiveCamera(62, 1, 0.05, 80);
+camera.rotation.order = "YXZ";
+scene.add(new THREE.HemisphereLight(0xffffff, 0xb9bcc2, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.0); sun.position.set(4, 10, 3); scene.add(sun);
+
+const MAT = {
+  wall: new THREE.MeshStandardMaterial({ color: 0xf4f5f6, roughness: 0.9 }),
+  hallFloor: new THREE.MeshStandardMaterial({ color: 0x9a9da3, roughness: 0.8 }),
+  boothFloor: new THREE.MeshStandardMaterial({ color: 0xc9d3e0, roughness: 0.8 }),
+  counter: new THREE.MeshStandardMaterial({ color: 0xbfc2c6, roughness: 0.6 }),
+  ceiling: new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, side: THREE.DoubleSide }),
+  placeholder: new THREE.MeshStandardMaterial({ color: 0x8fa3bd, transparent: true, opacity: 0.35, depthWrite: false }),
+};
+
+/* ---------- Load hall data + shell ---------- */
+const loader = new GLTFLoader();
+const getJSON = u => fetch(u).then(r => { if (!r.ok) throw new Error(u + " " + r.status); return r.json(); });
+const [manifest, nav, exhibitors] = await Promise.all([getJSON(HALL + "manifest.json"), getJSON(HALL + "nav.json"), getJSON("expo26/exhibitors.json")]);
+const t0 = performance.now();
+const shellGltf = await loader.loadAsync(HALL + manifest.shell);
+const shell = shellGltf.scene; scene.add(shell);
+shell.traverse(o => {
+  if (!o.isMesh) return;
+  o.material = /floor/.test(o.name) ? MAT.hallFloor : /ceiling/.test(o.name) ? MAT.ceiling : MAT.wall;
+});
+const floorMesh = shell.getObjectByName("hall-a_floor");
+log(`shell.glb ${Math.round(performance.now() - t0)} ms`);
+
+// Walk limits from nav.json (Blender min/max -> Three x and -z)
+const F = { x0: nav.floor.min[0] + MARGIN, x1: nav.floor.max[0] - MARGIN, z0: -nav.floor.max[1] + MARGIN, z1: -nav.floor.min[1] - MARGIN };
+const EYE = nav.eye;
+
+/* ---------- Booth slots from the manifest ---------- */
+const booths = Object.entries(manifest.booths).map(([id, b]) => {
+  const group = new THREE.Group();
+  group.position.copy(toThree(b.at));
+  group.rotation.y = THREE.MathUtils.degToRad(b.rotZ);
+  scene.add(group);
+  const [w, d] = b.size;
+  // Placeholder (stands in for lod1): one translucent box over the slot. Booth-local: x along the front, -z = depth.
+  const ph = new THREE.Mesh(new THREE.BoxGeometry(w, 2.5, d), MAT.placeholder);
+  ph.position.set(w / 2, 1.25, -d / 2); group.add(ph);
+  group.updateMatrixWorld(true);
+  const centre = new THREE.Vector3(w / 2, 0, -d / 2).applyMatrix4(group.matrixWorld);
+  return { id, def: b, group, placeholder: ph, centre, state: "placeholder", model: null, obstacles: [], screen: null, lastNear: 0,
+           phBox: new THREE.Box3().setFromObject(ph).expandByScalar(0.25) };
+});
+$("loadedTag").textContent = `0 / ${booths.length} booths`;
+
+function obstaclesNow() {
+  const out = [];
+  for (const b of booths) { if (b.state === "full") out.push(...b.obstacles); else out.push(b.phBox); }
+  return out;
+}
+
+async function loadBooth(b) {
+  if (b.state !== "placeholder") return;
+  b.state = "loading";
+  const t = performance.now();
+  const g = await loader.loadAsync(HALL + b.def.model);
+  b.model = g.scene; b.group.add(b.model); b.model.updateMatrixWorld(true);
+  b.obstacles = [];
+  b.model.traverse(o => {
+    if (!o.isMesh) return;
+    const n = o.name;
+    o.material = /_floor$/.test(n) ? MAT.boothFloor : /_counter$/.test(n) ? MAT.counter : MAT.wall;
+    // Room One rule: anything standing on the floor blocks walking; skip the floor plate and the screen.
+    if (/_floor$|_Screen$/.test(n)) return;
+    const box = new THREE.Box3().setFromObject(o);
+    if (box.min.y < 1.2) b.obstacles.push(box.expandByScalar(0.25));
+  });
+  const scr = b.model.getObjectByName(b.def.screen);
+  if (scr) b.screen = makeScreen(b, scr);
+  b.placeholder.visible = false;
+  b.state = "full";
+  log(`${b.id}/booth.glb ${Math.round(performance.now() - t)} ms`);
+  updateTag();
+}
+function unloadBooth(b) {
+  if (b.state !== "full" || active === b) return;
+  b.group.remove(b.model);
+  b.model.traverse(o => { if (o.isMesh) o.geometry.dispose(); });
+  if (b.screen) { b.screen.tex.dispose(); b.screen.mesh.geometry.dispose(); b.screen.mesh.material.dispose(); }
+  b.model = null; b.screen = null; b.obstacles = []; b.placeholder.visible = true; b.state = "placeholder";
+  log(`${b.id} unloaded (memory cap ${MAX_FULL})`);
+  updateTag();
+}
+function updateTag() { $("loadedTag").textContent = `${booths.filter(b => b.state === "full").length} / ${booths.length} booths`; }
+
+/* ---------- Interactive screens (canvas texture on a plane over the screen mesh) ---------- */
+const TABS = ["Overview", "Products", "Video", "Contact"];
+const SW = 1280, SH = 720;
+function makeScreen(b, scrMesh) {
+  const box = new THREE.Box3().setFromObject(scrMesh), c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
+  // The screen is thin across the wall; its face points back towards the aisle (x = 0).
+  const thinX = s.x < s.z;
+  const normal = thinX ? new THREE.Vector3(Math.sign(-c.x) || 1, 0, 0) : new THREE.Vector3(0, 0, Math.sign(-c.z) || 1);
+  const w = thinX ? s.z : s.x, h = s.y;
+  const canvas = document.createElement("canvas"); canvas.width = SW; canvas.height = SH;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false }));
+  mesh.position.copy(c).addScaledVector(normal, (thinX ? s.x : s.z) / 2 + 0.005);
+  mesh.lookAt(mesh.position.clone().add(normal));
+  scene.add(mesh); b.group.attach(mesh);
+  const screen = { b, canvas, ctx: canvas.getContext("2d"), tex, mesh, normal, centre: c, width: w, tab: 0, mode: "idle" };
+  mesh.userData.screen = screen;
+  drawScreen(screen);
+  return screen;
+}
+function drawScreen(sc) {
+  const g = sc.ctx, ex = exhibitors[sc.b.id] || { name: sc.b.id, color: "#333", summary: "", site: "" };
+  g.fillStyle = "#0d1117"; g.fillRect(0, 0, SW, SH);
+  g.fillStyle = ex.color; g.fillRect(0, 0, SW, 10);
+  if (sc.mode === "idle") {
+    g.fillStyle = ex.color; g.beginPath(); g.arc(SW / 2, 270, 110, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#fff"; g.font = "700 96px system-ui, sans-serif"; g.textAlign = "center"; g.fillText(sc.b.id.toUpperCase(), SW / 2, 302);
+    g.font = "600 64px system-ui, sans-serif"; g.fillText(ex.name, SW / 2, 500);
+    g.fillStyle = "#9aa1a6"; g.font = "400 36px system-ui, sans-serif"; g.fillText("Tap the screen", SW / 2, 580);
+  } else {
+    // Tab bar + back button. Hit areas below match these rectangles.
+    g.textAlign = "center"; g.font = "600 34px system-ui, sans-serif";
+    TABS.forEach((t, i) => {
+      const x = 40 + i * 250;
+      g.fillStyle = i === sc.tab ? ex.color : "#23262b"; g.fillRect(x, 40, 230, 80);
+      g.fillStyle = "#fff"; g.fillText(t, x + 115, 92);
+    });
+    g.fillStyle = "#23262b"; g.fillRect(SW - 200, 40, 160, 80); g.fillStyle = "#fff"; g.fillText("Back", SW - 120, 92);
+    g.textAlign = "left";
+    g.fillStyle = "#fff"; g.font = "700 60px system-ui, sans-serif"; g.fillText(ex.name, 60, 220);
+    g.fillStyle = "#c9d1d9"; g.font = "400 36px system-ui, sans-serif";
+    const tab = TABS[sc.tab];
+    if (tab === "Overview") { g.fillText(ex.summary, 60, 300); g.fillText(`Booth ${sc.b.id} · ${sc.b.def.size[0]} m × ${sc.b.def.size[1]} m`, 60, 360); }
+    if (tab === "Products") { for (let i = 0; i < 3; i++) { g.fillStyle = ex.color; g.globalAlpha = 0.35 + i * 0.25; g.fillRect(60 + i * 400, 280, 360, 300); } g.globalAlpha = 1; g.fillStyle = "#c9d1d9"; g.fillText("Product images go here", 60, 640); }
+    if (tab === "Video") { g.fillStyle = "#23262b"; g.fillRect(60, 260, 720, 405); g.fillStyle = "#fff"; g.beginPath(); g.moveTo(380, 400); g.lineTo(380, 530); g.lineTo(490, 465); g.fill(); g.fillStyle = "#c9d1d9"; g.fillText("Video plays only while you stand here", 820, 470); }
+    if (tab === "Contact") { g.fillText(`Website: ${ex.site}`, 60, 300); g.fillText("Links open in a new tab.", 60, 360); }
+  }
+  sc.tex.needsUpdate = true;
+}
+function screenClick(sc, uv) {
+  if (active !== sc.b) { focusBooth(sc.b); return; }
+  const x = uv.x * SW, y = (1 - uv.y) * SH;
+  if (y >= 40 && y <= 120) {
+    if (x >= SW - 200 && x <= SW - 40) { stepBack(); return; }
+    const i = Math.floor((x - 40) / 250);
+    if (i >= 0 && i < TABS.length && (x - 40) % 250 <= 230) { sc.tab = i; drawScreen(sc); log(`${sc.b.id} screen: ${TABS[i]}`); }
+  }
+  if (TABS[sc.tab] === "Contact" && y > 250 && y < 320) window.open((exhibitors[sc.b.id] || {}).site, "_blank", "noopener");
+}
+
+/* ---------- Camera + movement (Room One) ---------- */
+const START = { pos: toThree(nav.spawn.at, EYE), yaw: 0, pitch: -0.03 };
+const cam = { pos: START.pos.clone(), yaw: START.yaw, pitch: START.pitch };
+let tween = null, active = null, tourIdx = -1;
+function clampPos(p, obs = obstaclesNow()) {
+  p.x = THREE.MathUtils.clamp(p.x, F.x0, F.x1); p.z = THREE.MathUtils.clamp(p.z, F.z0, F.z1);
+  for (const b of obs) {
+    if (p.x <= b.min.x || p.x >= b.max.x || p.z <= b.min.z || p.z >= b.max.z) continue;
+    const opts = [[b.min.x - p.x, 0], [b.max.x - p.x, 0], [0, b.min.z - p.z], [0, b.max.z - p.z]];
+    opts.sort((a, c) => Math.abs(a[0] + a[1]) - Math.abs(c[0] + c[1]));
+    p.x += opts[0][0] * 1.001; p.z += opts[0][1] * 1.001;
+  }
+  p.y = EYE; return p;
+}
+const anglesTo = (from, t) => { const d = t.clone().sub(from); return { yaw: Math.atan2(-d.x, -d.z), pitch: Math.atan2(d.y, Math.hypot(d.x, d.z)) }; };
+function shortest(a, b) { let d = (b - a) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; if (d < -Math.PI) d += Math.PI * 2; return a + d; }
+function moveTo(pos, yaw = cam.yaw, pitch = cam.pitch, { free = false } = {}) {
+  const to = free ? pos.clone().setY(EYE) : clampPos(pos.clone());
+  let dur = THREE.MathUtils.clamp(0.5 + to.distanceTo(cam.pos) * 0.22, 0.6, 2.2); if (reduceMotion) dur = 0.01;
+  tween = { t: 0, dur, from: { pos: cam.pos.clone(), yaw: cam.yaw, pitch: cam.pitch }, to: { pos: to, yaw: shortest(cam.yaw, yaw), pitch } };
+}
+const ease = t => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+
+// Snap in front of a booth's screen (loads the booth first if needed).
+async function focusBooth(b) {
+  tourIdx = booths.indexOf(b);
+  if (b.state !== "full") await loadBooth(b);
+  const sc = b.screen; if (!sc) return;
+  if (active && active !== b && active.screen) { active.screen.mode = "idle"; drawScreen(active.screen); }
+  active = b; sc.mode = "active"; drawScreen(sc);
+  const c = new THREE.Vector3(); sc.mesh.getWorldPosition(c);
+  const view = c.clone().addScaledVector(sc.normal, 1.7).setY(EYE);
+  const a = anglesTo(view, c);
+  moveTo(view, a.yaw, a.pitch, { free: true });  // inside the booth: skip wall clamping for this move
+  if (location.hash !== "#" + b.id) history.replaceState(null, "", "#" + b.id);
+  log(`at ${b.id} screen`);
+}
+function stepBack() {
+  if (!active) return;
+  const sc = active.screen; sc.mode = "idle"; drawScreen(sc);
+  const c = new THREE.Vector3(); sc.mesh.getWorldPosition(c);
+  const aisle = c.clone().addScaledVector(sc.normal, 3.6).setY(EYE);
+  active = null;
+  moveTo(aisle, cam.yaw, -0.03, { free: true });
+  history.replaceState(null, "", location.pathname + location.search);
+}
+$("tourBtn").onclick = () => focusBooth(booths[(tourIdx + 1) % booths.length]);
+$("resetBtn").onclick = () => { if (active) { active.screen.mode = "idle"; drawScreen(active.screen); active = null; } moveTo(START.pos, START.yaw, START.pitch); };
+
+/* ---------- Pointer: drag to look, tap to walk / use a screen ---------- */
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.2, 40), new THREE.MeshBasicMaterial({ color: 0x2c6a9a, transparent: true, opacity: 0.75, depthWrite: false }));
+reticle.rotation.x = -Math.PI / 2; reticle.visible = false; scene.add(reticle);
+function pick(x, y) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const targets = [floorMesh];
+  for (const b of booths) if (b.model) { targets.push(b.model); if (b.screen) targets.push(b.screen.mesh); } else targets.push(b.placeholder);
+  return ray.intersectObjects(targets, true)[0] || null;
+}
+let drag = null;
+stage.addEventListener("pointerdown", e => { stage.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now(), moved: false, id: e.pointerId }; });
+stage.addEventListener("pointermove", e => {
+  if (drag && e.pointerId === drag.id) {
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY;
+    if (Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 6) { drag.moved = true; stage.classList.add("dragging"); }
+    if (drag.moved) { const k = isTouch ? 0.005 : 0.0038; cam.yaw += dx * k; cam.pitch = THREE.MathUtils.clamp(cam.pitch + dy * k, -1.2, 1.2); if (tween) { tween.to.yaw = cam.yaw; tween.to.pitch = cam.pitch; tween.lookFree = true; } }
+    reticle.visible = false; return;
+  }
+  if (e.pointerType === "mouse") {
+    const hit = pick(e.clientX, e.clientY);
+    const onScreen = hit && hit.object.userData.screen;
+    stage.classList.toggle("pointing", !!onScreen || (hit && hit.object === floorMesh));
+    if (hit && hit.object === floorMesh) { reticle.position.set(hit.point.x, 0.01, hit.point.z); clampPos(reticle.position).y = 0.01; reticle.visible = true; } else reticle.visible = false;
+  }
+});
+function endPointer(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const wasTap = !drag.moved && performance.now() - drag.t < 500; drag = null; stage.classList.remove("dragging");
+  if (!wasTap || e.type === "pointercancel") return;
+  const hit = pick(e.clientX, e.clientY); if (!hit) return;
+  if (hit.object.userData.screen) { screenClick(hit.object.userData.screen, hit.uv); return; }
+  if (hit.object === floorMesh) { if (active) { active.screen.mode = "idle"; drawScreen(active.screen); active = null; } moveTo(new THREE.Vector3(hit.point.x, EYE, hit.point.z)); }
+}
+stage.addEventListener("pointerup", endPointer);
+stage.addEventListener("pointercancel", endPointer);
+stage.addEventListener("pointerleave", () => { reticle.visible = false; });
+stage.addEventListener("wheel", e => { e.preventDefault(); tween = null; const s = -Math.sign(e.deltaY) * 0.35; cam.pos.x += -Math.sin(cam.yaw) * s; cam.pos.z += -Math.cos(cam.yaw) * s; clampPos(cam.pos); }, { passive: false });
+
+/* ---------- Keyboard ---------- */
+const keys = new Set();
+addEventListener("keydown", e => {
+  if (e.target.closest && e.target.closest("button") && e.key !== "Escape") return;
+  if (e.key === "Escape") { stepBack(); return; }
+  if (e.key === "]") { focusBooth(booths[(tourIdx + 1) % booths.length]); return; }
+  if (e.key === "[") { focusBooth(booths[(tourIdx - 1 + booths.length) % booths.length]); return; }
+  keys.add(e.key.toLowerCase());
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) e.preventDefault();
+});
+addEventListener("keyup", e => keys.delete(e.key.toLowerCase()));
+addEventListener("blur", () => keys.clear());
+
+/* ---------- Floor plan mini-map ---------- */
+const map = $("map"), mg = map.getContext("2d");
+function drawMap() {
+  const dpr = Math.min(devicePixelRatio, 2), W = map.clientWidth, H = map.clientHeight;
+  if (map.width !== W * dpr) { map.width = W * dpr; map.height = H * dpr; }
+  mg.setTransform(dpr, 0, 0, dpr, 0, 0); mg.clearRect(0, 0, W, H);
+  const [fx0, fy0] = nav.floor.min, [fx1, fy1] = nav.floor.max, pad = 10;
+  const k = Math.min((W - 2 * pad) / (fx1 - fx0), (H - 2 * pad) / (fy1 - fy0));
+  const ox = (W - (fx1 - fx0) * k) / 2, oy = (H - (fy1 - fy0) * k) / 2;
+  const P = (x, y) => [ox + (x - fx0) * k, H - oy - (y - fy0) * k];   // Blender x/y, entrance at the bottom
+  mg.strokeStyle = "#9aa1a6"; mg.lineWidth = 1.5; const [a0, a1] = P(fx0, fy1), [b0, b1] = P(fx1, fy0); mg.strokeRect(a0, a1, b0 - a0, b1 - a1);
+  for (const b of booths) {
+    const [w, d] = b.def.size, rot = THREE.MathUtils.degToRad(b.def.rotZ), [ax, ay] = b.def.at;
+    const corner = (u, v) => P(ax + u * Math.cos(rot) - v * Math.sin(rot), ay + u * Math.sin(rot) + v * Math.cos(rot));
+    const pts = [corner(0, 0), corner(w, 0), corner(w, d), corner(0, d)];
+    mg.beginPath(); pts.forEach(([x, y], i) => i ? mg.lineTo(x, y) : mg.moveTo(x, y)); mg.closePath();
+    mg.fillStyle = b === active ? "#7fb2d9" : b.state === "full" ? "#4a6a8a" : b.state === "loading" ? "#6b6f75" : "#2c3036"; mg.fill();
+    const [cx, cy] = corner(w / 2, d / 2); mg.fillStyle = "#eef0ee"; mg.font = "10px ui-monospace, monospace"; mg.textAlign = "center"; mg.fillText(b.id, cx, cy + 3);
+  }
+  // Load radius + visitor
+  const [px, py] = P(cam.pos.x, -cam.pos.z);
+  mg.strokeStyle = "rgba(127,178,217,.35)"; mg.beginPath(); mg.arc(px, py, LOAD_DIST * k, 0, Math.PI * 2); mg.stroke();
+  mg.fillStyle = "#ffb454"; mg.beginPath(); mg.arc(px, py, 4, 0, Math.PI * 2); mg.fill();
+  mg.strokeStyle = "#ffb454"; mg.lineWidth = 2; mg.beginPath(); mg.moveTo(px, py); mg.lineTo(px - Math.sin(cam.yaw) * 12, py - Math.cos(cam.yaw) * 12); mg.stroke();
+}
+
+/* ---------- Loop ---------- */
+const baseFov = () => innerWidth / innerHeight < 0.8 ? 72 : 62;
+function resize() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.fov = baseFov(); camera.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+const clock = new THREE.Clock();
+let lastLoadCheck = 0;
+function frame(now) {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const fwd = (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
+  const side = (keys.has("d") ? 1 : 0) - (keys.has("a") ? 1 : 0);
+  const turn = (keys.has("arrowleft") || keys.has("q") ? 1 : 0) - (keys.has("arrowright") || keys.has("e") ? 1 : 0);
+  if (fwd || side || turn) {
+    tween = null;
+    if (active) { active.screen.mode = "idle"; drawScreen(active.screen); active = null; }
+    cam.yaw += turn * 1.6 * dt;
+    const sp = (keys.has("shift") ? 3.2 : 1.8) * dt;
+    cam.pos.x += (-Math.sin(cam.yaw) * fwd + Math.cos(cam.yaw) * side) * sp;
+    cam.pos.z += (-Math.cos(cam.yaw) * fwd - Math.sin(cam.yaw) * side) * sp;
+    clampPos(cam.pos);
+  }
+  if (tween) {
+    tween.t += dt / tween.dur; const k = ease(Math.min(tween.t, 1));
+    cam.pos.lerpVectors(tween.from.pos, tween.to.pos, k);
+    if (!tween.lookFree) { cam.yaw = THREE.MathUtils.lerp(tween.from.yaw, tween.to.yaw, k); cam.pitch = THREE.MathUtils.lerp(tween.from.pitch, tween.to.pitch, k); }
+    if (tween.t >= 1) tween = null;
+  }
+  // Load by distance, a few times a second; keep at most MAX_FULL full booths.
+  if (now - lastLoadCheck > 250) {
+    lastLoadCheck = now;
+    const p = new THREE.Vector3(cam.pos.x, 0, cam.pos.z);
+    for (const b of booths) b.dist = b.centre.distanceTo(p);
+    // Wanted: the nearest MAX_FULL booths inside the load radius (plus the one at whose screen you stand).
+    const wanted = new Set(booths.filter(b => b.dist < LOAD_DIST).sort((a, c) => a.dist - c.dist).slice(0, MAX_FULL));
+    if (active) wanted.add(active);
+    wanted.forEach(loadBooth);
+    // Drop a full booth that is not wanted once it is clearly out of range (1.5 m of slack stops flicker at the edge)
+    // or when memory is over the cap.
+    let full = booths.filter(b => b.state === "full").length;
+    for (const b of booths.filter(b => b.state === "full" && !wanted.has(b)).sort((a, c) => c.dist - a.dist)) {
+      if (b.dist > LOAD_DIST + 1.5 || full > MAX_FULL) { unloadBooth(b); full--; }
+    }
+  }
+  camera.position.copy(cam.pos);
+  camera.rotation.set(cam.pitch, cam.yaw, 0);
+  renderer.render(scene, camera);
+  drawMap();
+  requestAnimationFrame(frame);
+}
+$("loading").classList.add("done");
+requestAnimationFrame(frame);
+// Deep link: index.html#a03 loads that booth first and stands at its screen.
+const fromHash = () => { const b = booths.find(b => "#" + b.id === location.hash); if (b && b !== active) focusBooth(b); };
+addEventListener("hashchange", fromHash);
+fromHash();
+window.__hall = { booths, cam, focusBooth, stepBack, moveTo, THREE, camera };
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "a01": { "name": "Exhibitor A01", "category": "Placeholder", "summary": "Sample text for booth a01.", "color": "#2f6fd6", "site": "https://example.com" },
+  "a02": { "name": "Exhibitor A02", "category": "Placeholder", "summary": "Sample text for booth a02.", "color": "#16a085", "site": "https://example.com" },
+  "a03": { "name": "Exhibitor A03", "category": "Placeholder", "summary": "Sample text for booth a03, a 6 m wide booth.", "color": "#8e44ad", "site": "https://example.com" },
+  "a04": { "name": "Exhibitor A04", "category": "Placeholder", "summary": "Sample text for booth a04.", "color": "#d35400", "site": "https://example.com" },
+  "a05": { "name": "Exhibitor A05", "category": "Placeholder", "summary": "Sample text for booth a05, a 6 m wide booth.", "color": "#c0392b", "site": "https://example.com" },
+  "a06": { "name": "Exhibitor A06", "category": "Placeholder", "summary": "Sample text for booth a06.", "color": "#2c3e50", "site": "https://example.com" }
+}

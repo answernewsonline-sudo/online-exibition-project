@@ -1,0 +1,88 @@
+{
+  "id": "hall-a",
+  "event": "expo26",
+  "units": "m",
+  "coords": "blender-xy",
+  "shell": "shell.glb",
+  "nav": "nav.json",
+  "booths": {
+    "a01": {
+      "at": [
+        -1.5,
+        3.0
+      ],
+      "rotZ": 90,
+      "size": [
+        3.0,
+        3.0
+      ],
+      "model": "a01/booth.glb",
+      "screen": "a01_Screen"
+    },
+    "a02": {
+      "at": [
+        -1.5,
+        6.0
+      ],
+      "rotZ": 90,
+      "size": [
+        3.0,
+        3.0
+      ],
+      "model": "a02/booth.glb",
+      "screen": "a02_Screen"
+    },
+    "a03": {
+      "at": [
+        -1.5,
+        12.0
+      ],
+      "rotZ": 90,
+      "size": [
+        6.0,
+        3.0
+      ],
+      "model": "a03/booth.glb",
+      "screen": "a03_Screen"
+    },
+    "a04": {
+      "at": [
+        1.5,
+        6.0
+      ],
+      "rotZ": -90,
+      "size": [
+        3.0,
+        3.0
+      ],
+      "model": "a04/booth.glb",
+      "screen": "a04_Screen"
+    },
+    "a05": {
+      "at": [
+        1.5,
+        12.0
+      ],
+      "rotZ": -90,
+      "size": [
+        6.0,
+        3.0
+      ],
+      "model": "a05/booth.glb",
+      "screen": "a05_Screen"
+    },
+    "a06": {
+      "at": [
+        1.5,
+        18.0
+      ],
+      "rotZ": -90,
+      "size": [
+        3.0,
+        3.0
+      ],
+      "model": "a06/booth.glb",
+      "screen": "a06_Screen"
+    }
+  }
+}
